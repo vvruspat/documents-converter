@@ -1,3 +1,4 @@
+import { installMcp } from './mcp/server.js';
 import { projectApi } from './construction/api.js';
 import { installCatalog, projectName } from './catalog-api.js';
 import express from 'express';
@@ -17,7 +18,7 @@ import { exportExcel } from './excel.js';
 import { ConversionStore, safeFilename } from './history.js';
 import { RegistryQueue } from './registry.js';
 
-export type AppConfig = { apiKey: string; model: string; regionModel?: string; password: string; sessionSecret: string; production: boolean; trustProxy?: number; commit?: string; dataDir?: string; databaseUrl?: string; historyStore?: ConversionStore; registryQueue?: RegistryQueue };
+export type AppConfig = { apiKey: string; model: string; regionModel?: string; password: string; sessionSecret: string; production: boolean; mcpPublicUrl?: string; trustProxy?: number; commit?: string; dataDir?: string; databaseUrl?: string; historyStore?: ConversionStore; registryQueue?: RegistryQueue };
 
 export function createApp(config: AppConfig, fetcher: typeof fetch = fetch) {
   const app = express();
@@ -74,23 +75,29 @@ export function createApp(config: AppConfig, fetcher: typeof fetch = fetch) {
     res.json({ authenticated: true });
   });
   app.post('/api/logout', (_req, res) => { res.clearCookie('dc_session', { path: '/', httpOnly: true, secure: config.production, sameSite: 'strict' }); res.json({ ok: true }); });
-  app.use('/api', (req, res, next) => { if (!authenticated(req)) { res.status(401).json({ error: 'Войдите в сервис, чтобы продолжить.' }); return; } next(); });
-  app.post('/api/export', express.json({ limit: Infinity }), async (req, res) => {
+  const api = express.Router();
+  const requireSession: express.RequestHandler = (req, res, next) => {
+    if (!authenticated(req)) { res.status(401).json({ error: 'Войдите в сервис, чтобы продолжить.' }); return; }
+    next();
+  };
+  installMcp(app, api, config, history, authenticated, requireSession);
+  app.use('/api', requireSession, api);
+  api.post('/export', express.json({ limit: Infinity }), async (req, res) => {
     const input = exportSchema.safeParse(req.body);
     if (!input.success) throw new UserError('Таблица пуста или повреждена.');
     const buffer = await exportExcel(input.data);
     res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="document.xlsx"', 'Content-Length': String(buffer.length) });
     res.send(buffer);
   });
-  app.use('/api', express.json({ limit: '4mb' }));
-  app.use('/api/construction', projectApi(history.projects));
-  installCatalog(app, registry, history, config, fetcher);
-  app.get('/api/settings/models', async (_req, res) => { res.json(await registry.models.get()); });
-  app.put('/api/settings/models', async (req, res) => { res.json(await registry.models.save(req.body)); });
-  app.get('/api/config', async (_req, res) => { res.json({ configured: Boolean(config.apiKey), model: (await registry.models.get()).recognition, maxFileBytes: null, maxPdfPages: null, supportedMimeTypes: [...IMAGE_MIMES, 'application/pdf'] }); });
+  api.use(express.json({ limit: '4mb' }));
+  api.use('/construction', projectApi(history.projects));
+  installCatalog(api, registry, history, config, fetcher);
+  api.get('/settings/models', async (_req, res) => { res.json(await registry.models.get()); });
+  api.put('/settings/models', async (req, res) => { res.json(await registry.models.save(req.body)); });
+  api.get('/config', async (_req, res) => { res.json({ configured: Boolean(config.apiKey), model: (await registry.models.get()).recognition, maxFileBytes: null, maxPdfPages: null, supportedMimeTypes: [...IMAGE_MIMES, 'application/pdf'] }); });
   const upload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fields: 0, parts: 1 } });
   const registryUpload = multer({ storage: multer.diskStorage({ destination: registry.uploadDirectory, filename: (_req, _file, callback) => callback(null, `${randomUUID()}.upload`) }), limits: { files: 1, fields: 0, parts: 1 } });
-  app.post('/api/recognize', (req, _res, next) => {
+  api.post('/recognize', (req, _res, next) => {
     if (!config.apiKey) { next(new UserError('Добавьте OPENROUTER_API_KEY в настройках приложения Coolify.', 503)); return; } next();
   }, upload.single('image'), async (req, res) => {
     if (!req.file) throw new UserError('Выберите фото или PDF с таблицей.');
@@ -107,8 +114,8 @@ export function createApp(config: AppConfig, fetcher: typeof fetch = fetch) {
       document.tables.reduce((n, table) => n + table.rows.length, 0), document.warnings.length + document.tables.reduce((n, table) => n + table.uncertainCells.length, 0));
     res.json({ document, conversion: record });
   });
-  app.get('/api/registry', async (_req, res) => { await registry.ready; res.json({ items: registry.list(), stats: registry.stats() }); });
-  app.post('/api/registry', registryUpload.single('pdf'), async (req, res) => {
+  api.get('/registry', async (_req, res) => { await registry.ready; res.json({ items: registry.list(), stats: registry.stats() }); });
+  api.post('/registry', registryUpload.single('pdf'), async (req, res) => {
     if (!req.file) throw new UserError('Выберите PDF с документами.');
     try {
       if (!isPdfUpload(req.file.mimetype, req.file.originalname)) throw new UserError('Для реестра нужен PDF.');
@@ -116,45 +123,45 @@ export function createApp(config: AppConfig, fetcher: typeof fetch = fetch) {
       res.status(202).json({ job });
     } finally { await rm(req.file.path, { force: true }); }
   });
-  app.get('/api/registry/:id', async (req, res) => {
+  api.get('/registry/:id', async (req, res) => {
     await registry.ready;
     const job = registry.get(String(req.params.id));
     if (!job) throw new UserError('Реестр не найден.', 404);
     res.json({ job });
   });
-  app.get('/api/registry/:id/result', async (req, res, next) => {
+  api.get('/registry/:id/result', async (req, res, next) => {
     await registry.ready;
     const job = registry.get(String(req.params.id));
     if (!job) throw new UserError('Реестр не найден.', 404);
     if (job.status !== 'done') throw new UserError('Реестр ещё не готов.', 409);
     res.download(await registry.downloadPath(job), job.resultName, { dotfiles: 'allow' }, error => { if (error && !res.headersSent) next(new UserError('Файл не найден.', 404)); });
   });
-  app.post('/api/registry/:id/package', async (req, res) => { res.json({ job: await registry.retryPackage(String(req.params.id)) }); });
-  app.post('/api/registry/:id/retry', async (req, res) => { res.json({ job: await registry.retry(String(req.params.id)) }); });
-  app.post('/api/registry/:id/reprocess', async (req, res) => { res.status(202).json({ job: await registry.reprocess(String(req.params.id)) }); });
-  app.delete('/api/registry/:id', async (req, res) => {
+  api.post('/registry/:id/package', async (req, res) => { res.json({ job: await registry.retryPackage(String(req.params.id)) }); });
+  api.post('/registry/:id/retry', async (req, res) => { res.json({ job: await registry.retry(String(req.params.id)) }); });
+  api.post('/registry/:id/reprocess', async (req, res) => { res.status(202).json({ job: await registry.reprocess(String(req.params.id)) }); });
+  api.delete('/registry/:id', async (req, res) => {
     if (!await registry.delete(String(req.params.id))) throw new UserError('Реестр не найден.', 404);
     await history.forgetFile(String(req.params.id));
     res.json({ ok: true });
   });
-  app.get('/api/history/index', async (_req, res) => { res.json(await history.index()); });
-  app.get('/api/history', async (req, res) => {
+  api.get('/history/index', async (_req, res) => { res.json(await history.index()); });
+  api.get('/history', async (req, res) => {
     const input = z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0), limit: z.coerce.number().int().min(1).max(50).default(25) }).safeParse(req.query);
     if (!input.success) throw new UserError('Некорректная страница истории.');
     res.json(await history.list(input.data.offset, input.data.limit));
   });
-  app.get('/api/history/:id/:kind', async (req, res, next) => {
+  api.get('/history/:id/:kind', async (req, res, next) => {
     const id = String(req.params.id); const kind = String(req.params.kind);
     if (kind !== 'source' && kind !== 'result') throw new UserError('Файл не найден.', 404);
     const record = await history.get(id);
     if (!record) throw new UserError('Файл не найден.', 404);
     res.download(history.filePath(id, kind), kind === 'source' ? record.originalName : record.resultName, { dotfiles: 'allow' }, error => { if (error && !res.headersSent) next(new UserError('Файл не найден.', 404)); });
   });
-  app.delete('/api/history/:id', async (req, res) => {
+  api.delete('/history/:id', async (req, res) => {
     if (!await history.delete(String(req.params.id))) throw new UserError('Конвертация не найдена.', 404);
     res.json({ ok: true });
   });
-  app.use('/api', (_req, res) => { res.status(404).json({ error: 'Страница API не найдена.' }); });
+  api.use((_req, res) => { res.status(404).json({ error: 'Страница API не найдена.' }); });
   const client = path.resolve(process.cwd(), 'dist/client');
   // A missing bundle must be a real 404, never the SPA's HTML with a 200 status.
   app.use('/assets', express.static(path.join(client, 'assets'), { maxAge: '1y', immutable: true }), (_req, res) => { res.status(404).set('Cache-Control', 'no-store').type('text').send('Asset not found'); });

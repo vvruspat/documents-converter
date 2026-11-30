@@ -3,7 +3,7 @@ import path from 'node:path';
 import { safeFilename } from './history.js';
 import { comparisonLayout, scanPage, saveDocument, savePageText } from './scan.js';
 import { regionPreview, regionsFor, recognizeRegion, regionBox } from './regions.js';
-import type { Express, Request } from 'express';
+import type { Router, Request } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { assess, kinds } from '../shared/catalog.js';
@@ -18,10 +18,10 @@ export function projectName(value: unknown) {
   return parsed.data;
 }
 const textField = z.string().trim().max(300);
-const setInput = z.object({
+export const setInput = z.object({
   name: textField.min(1), requirements: z.array(z.object({ kind: z.enum(kinds), number: textField, batch: textField, organization: textField, section: textField.optional(), floor: textField.optional(), work: textField.optional() })).min(1).max(100),
 });
-export function installCatalog(app: Express, queue: RegistryQueue, db: ConversionStore, config: { model: string; regionModel?: string; apiKey: string }, fetcher: typeof fetch) {
+export function installCatalog(app: Router, queue: RegistryQueue, db: ConversionStore, config: { model: string; regionModel?: string; apiKey: string }, fetcher: typeof fetch) {
   const indexing = new Map<string, Promise<void>>();
   async function indexJob(job: RegistryJob) {
     let work = indexing.get(job.id);
@@ -42,18 +42,18 @@ export function installCatalog(app: Express, queue: RegistryQueue, db: Conversio
     }
     return catalogCards(await db.catalogFiles(project, jobs.filter(job => queue.get(job.id)).map(job => job.id)));
   }
-  app.get('/api/catalog', async (req, res) => {
+  app.get('/catalog', async (req, res) => {
     const project = projectName(req.query.project);
     const [items, sets] = await Promise.all([cards(project), db.sets(project)]);
     res.json({ items, sets });
   });
-  app.post('/api/catalog/sets', async (req, res) => {
+  app.post('/catalog/sets', async (req, res) => {
     const input = setInput.safeParse(req.body);
     if (!input.success) throw new UserError('Заполните название комплекта и его позиции.');
     await db.addSet(projectName(req.query.project), input.data.name, input.data.requirements);
     res.status(201).json({ ok: true });
   });
-  app.post('/api/catalog/confirm', async (req, res) => {
+  app.post('/catalog/confirm', async (req, res) => {
     const project = projectName(req.query.project);
     const input = z.object({ id: z.string().uuid(), position: z.number().int().min(0), card: z.string().regex(/^[a-f0-9]{64}$/).nullable() }).safeParse(req.body);
     if (!input.success) throw new UserError('Некорректная позиция комплекта.');
@@ -83,7 +83,7 @@ export function installCatalog(app: Express, queue: RegistryQueue, db: Conversio
     const ordinal = page === row.first ? index - rows.findIndex(r => r.first === page) : -1;
     return {page, ordinal};
   }
-  app.post('/api/registry/:id/documents/:index/regions', rateLimit({windowMs:60_000,limit:20}), async (req,res) => {
+  app.post('/registry/:id/documents/:index/regions', rateLimit({windowMs:60_000,limit:20}), async (req,res) => {
     const source = await documentSource(req);
     const {page,ordinal} = documentPage(req, source);
     const parsed = regionBox.safeParse(req.body);
@@ -95,7 +95,7 @@ export function installCatalog(app: Express, queue: RegistryQueue, db: Conversio
     if (source.job.pipeline === 'document') await db.updateRegionReading(source.job.id, page, { ...region, document: ordinal });
     res.json({region});
   });
-  app.get('/api/registry/:id/documents/:index/:asset', async (req,res) => {
+  app.get('/registry/:id/documents/:index/:asset', async (req,res) => {
     const asset = String(req.params.asset);
     if (!['pdf','image','layout'].includes(asset)) throw new UserError('Файл не найден.',404);
     const source = await documentSource(req);
@@ -125,11 +125,11 @@ export function installCatalog(app: Express, queue: RegistryQueue, db: Conversio
     res.status(layout.ocrStatus === 'pending' ? 202 : 200).json({ ...layout, evidence, regions,
       shared:rows.some((r,i) => i !== index && r.first <= page && page <= r.last) });
   });
-  app.get('/api/registry/:id/source', async (req, res) => {
+  app.get('/registry/:id/source', async (req, res) => {
     await queue.ready;
     res.type('pdf').sendFile(queue.sourcePath(String(req.params.id)), { dotfiles: 'allow' });
   });
-  app.post('/api/catalog/ask', rateLimit({ windowMs: 60_000, limit: 10 }), async (req, res) => {
+  app.post('/catalog/ask', rateLimit({ windowMs: 60_000, limit: 10 }), async (req, res) => {
     const question = z.string().trim().min(3).max(1000).safeParse(req.body?.question);
     if (!question.success) throw new UserError('Введите вопрос длиной от 3 до 1000 символов.');
     const project = projectName(req.query.project);

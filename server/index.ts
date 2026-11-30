@@ -7,6 +7,7 @@ const app = createApp({
   model: process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash',
   regionModel: process.env.OPENROUTER_REGION_MODEL,
   password: process.env.APP_PASSWORD ?? '', sessionSecret: process.env.SESSION_SECRET ?? '',
+  mcpPublicUrl: process.env.MCP_PUBLIC_URL || (!production ? `http://127.0.0.1:${port}` : undefined),
   production, trustProxy: Number(process.env.TRUST_PROXY ?? 1), commit: process.env.SOURCE_COMMIT, dataDir: process.env.DATA_DIR, databaseUrl: process.env.DATABASE_URL,
 });
 try { await Promise.all([app.locals.conversionStore.ready(), app.locals.registryQueue.ready]); }

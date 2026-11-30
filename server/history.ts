@@ -1,3 +1,4 @@
+import { OAuthStore } from './mcp/oauth.js';
 import { ProjectStore } from './construction/store.js';
 import { sourceText, type DocumentFields, type StoredPage, type Transcript } from './document-register.js';
 import type { CatalogRow, DocumentSet, Requirement } from '../shared/catalog.js';
@@ -23,6 +24,7 @@ const normalize = (row: DbEntry): HistoryEntry => ({ ...row, createdAt: new Date
 
 export class ConversionStore {
   readonly projects: ProjectStore;
+  readonly oauth: OAuthStore;
   private pool: Pool;
   private files: string;
   private namespace: string;
@@ -38,6 +40,7 @@ export class ConversionStore {
     mkdirSync(this.files, { recursive: true, mode: 0o700 });
     this.pool = new Pool({ connectionString: options.connectionString, max: 5, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000, statement_timeout: 10000 });
     this.pool.on('error', () => console.error('PostgreSQL idle connection error'));
+    this.oauth = new OAuthStore(this.pool, this.namespace);
     this.projects = new ProjectStore(this.pool, this.namespace, () => this.ready());
     this.initialized = this.initialize();
     // Startup and database entry points await this promise; handle rejection until then.
@@ -72,6 +75,7 @@ export class ConversionStore {
       await client.query(`CREATE TABLE IF NOT EXISTS ${this.namespace}.registry_document_fields (
         job uuid NOT NULL, position integer NOT NULL, result jsonb NOT NULL, PRIMARY KEY(job,position))`);
       await client.query(ProjectStore.ddl(this.namespace));
+      await client.query(this.oauth.ddl());
       const finalized = await client.query(`SELECT key FROM ${this.namespace}.history_migrations WHERE key='sqlite-finalized'`);
       const legacy = finalized.rowCount ? [] : await this.readLegacy();
       let imported = 0;

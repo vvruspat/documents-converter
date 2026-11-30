@@ -12,6 +12,7 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
+import { McpConnections } from './McpConnections';
 import { ModelSettingsButton } from './ModelSettings';
 import s from './shell.module.css';
 
@@ -143,6 +144,7 @@ export function AppShell({
             )}
             <div className={s.utilities}>
               <ModelSettingsButton />
+              <McpConnections />
               {logout && (
                 <button aria-label="Выйти" title="Выйти" disabled={busy} onClick={logout}>
                   <LogOut size={16} />
