@@ -12,7 +12,7 @@ const modelId = z
   .min(1)
   .max(256)
   .regex(/^[a-z\d._~-]+\/[a-z\d._~:/-]+$/i);
-const modelInput = z.object({ recognition: modelId, chat: modelId, regions: modelId,
+export const modelInput = z.object({ recognition: modelId, chat: modelId, regions: modelId,
   regionRetries: z.number().int().min(0).max(maxRegionRetries).optional(),
 }).strict();
 
